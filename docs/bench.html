@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiniStow · 点亮台架</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:4vw;max-width:1060px;background:#eff4f4;color:#142f3d;font:16px/1.55 system-ui}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+b{letter-spacing:2px;color:#00736b}h1,h2{margin:8px 0}p,small{color:#486571}
+main{display:grid;grid-template-columns:1.1fr 1fr;gap:20px;margin:22px 0}
+section{background:white;padding:22px;border-radius:18px}
+button,input,select{font:inherit;border:1px solid #c4d3d8;border-radius:9px;padding:11px;background:white;color:inherit;max-width:100%}
+button{cursor:pointer;font-weight:650;min-height:50px}button:hover{border-color:#00776c}button:disabled{opacity:.45;cursor:default}
+#grid,#actions{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+#grid button{padding:14px 2px;font-size:21px;background:#eef3f6;border-bottom-width:4px}
+#grid small{display:block;font-size:13px;font-weight:400}
+#grid [aria-pressed=true]{background:#163947;color:white;border-color:#18b39c}
+[aria-pressed=true] small{color:#ceeee9}
+#actions{grid-template-columns:1fr 1fr;margin:18px 0}
+#actions button:first-child,#create{background:#006d60;color:white}
+#actions button:nth-child(2){background:#ffe4db;color:#953211}
+input{width:100%;margin:5px 0}#desc{width:min(100%,400px)}
+progress{width:100%;height:16px;accent-color:#00776c}
+@media(max-width:730px){main{grid-template-columns:1fr}section{padding:16px}}
+</style>
+<header><b>MINISTOW / RF 01</b><button id="save">导出全部记录 JSON</button></header>
+<h1>抽屉点亮验证</h1>
+<p>人工记录 · 不发送射频指令。每种工况单独建批，依次选择目标抽屉，实测一次记录一次。</p>
+<label>当前批次 <select id="batch"></select></label>
+<form><input id="desc" required maxlength="100" placeholder="新工况，例如 1 号柜 · 开门满载 · 50 cm" aria-label="新工况"><button id="create">新建批次</button></form>
+<main><section><h2>柜体正视图</h2><p id="summary"></p><div id="grid"></div></section>
+<section><b>当前目标</b><h2 id="target"></h2><progress max="30" id="meter"></progress>
+<p id="stats"></p>
+<label>目标 EPC（十六进制）<input id="epc" maxlength="124" autocomplete="off"></label>
+<label>响应延迟（毫秒，可选）<input id="delay" type="number" min="0" step="any"></label>
+<div id="actions"></div><button id="undo">纠正最后一次误录</button>
+<p id="notice" role="status"></p></section></main>
+<footer><small>每格 30 次全对且零误亮才达标。多格一起亮也记误亮。失败后新建批次复测。</small></footer>
+<p>误录纠正保留在导出记录中，仅保存在当前浏览器中，请定期导出。设备、功率及姿态等信息请按 <a href="validation.md">台架验证清单</a> 另行登记。</p>
+<script>
+const el=id=>document.getElementById(id), key='ministow.bench.v1';
+const cells=[...'ABCD'].flatMap(r=>[1,2,3].map(n=>r+'0'+n));
+let runs=JSON.parse(localStorage.getItem(key)||'[]'), index=runs.length-1, cell='A01';
+const records=c=>runs[index]?.data[c]||[];
+const passed=a=>a.length===30&&a.every(t=>t.result==='正确');
+async function persist(next){
+ if(!navigator.locks){
+  el('notice').textContent='此浏览器不支持并发保护，请用新版 Chrome 或 Edge 打开。';return false
+ }
+ const snapshot=runs;
+ return navigator.locks.request(key,()=>{
+ if(snapshot!==runs||JSON.stringify(snapshot)!==(localStorage.getItem(key)||'[]')){
+  el('notice').textContent='数据已更新，本次未写入。请刷新后核对批次和抽屉。';return false
+ }
+ try{localStorage.setItem(key,JSON.stringify(next));runs=next;return true}
+ catch{el('notice').textContent='保存失败，请导出已有记录。';return false}
+ })
+}
+function draw(message=''){
+ el('batch').replaceChildren(...runs.map((r,i)=>new Option((i+1)+' · '+r.name,i)));
+ el('batch').selectedIndex=index;
+ el('summary').textContent=cells.filter(c=>passed(records(c))).length+' / 12 格达标';
+ el('grid').replaceChildren(...cells.map(c=>{
+  const a=records(c),btn=document.createElement('button'),sub=document.createElement('small');
+  btn.textContent=c;sub.textContent=passed(a)?'✓ 达标':a.some(t=>t.result!=='正确')?'复测 · '+a.length:a.length+' / 30';
+  btn.append(sub);btn.setAttribute('aria-pressed',c===cell);
+  btn.onclick=()=>{cell=c;draw()};return btn
+ }));
+ const a=records(cell);
+ el('target').textContent=cell+' · '+a.length+' / 30';el('meter').value=a.length;
+ el('stats').textContent=Array.from(el('actions').children,b=>b.textContent+' '+a.filter(t=>t.result===b.textContent).length).join(' ／ ');
+ el('epc').value=a[0]?.epc||'';el('epc').disabled=!!a.length;
+ el('delay').value='';el('undo').disabled=!a.length;
+ for(const b of el('actions').children)b.disabled=index<0||a.length>=30;
+ el('notice').textContent=index<0?'请先新建批次。':message;
+}
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault();const name=el('desc').value.trim();
+ if(name&&await persist([...runs,{name,created:new Date().toISOString(),data:{}}])){
+ index=runs.length-1;el('desc').value='';cell='A01';draw()}
+};
+el('batch').onchange=e=>{index=e.target.selectedIndex;draw()};
+for(const result of ['正确','误亮','超时','断连']){
+ const b=document.createElement('button');b.textContent=result;el('actions').append(b);
+ b.onclick=async()=>{
+ const epc=el('epc').value.trim().toUpperCase(),delay=el('delay');
+ if(!/^(?:[0-9A-F]{4})+$/.test(epc)||!delay.reportValidity()){
+ el('notice').textContent='请检查 EPC（4 位一组）与延迟。';return}
+ if(cells.some(c=>c!==cell&&records(c)[0]?.epc===epc)){
+ el('notice').textContent='该 EPC 已绑定另一格，请核对。';return}
+ const next=structuredClone(runs);
+ (next[index].data[cell]??=[]).push({epc,result,ms:delay.value===''?null:Number(delay.value),at:new Date().toISOString()});
+ if(await persist(next))draw(cell+' 已记录 · '+result)
+ }
+}
+el('undo').onclick=async()=>{
+ if(!confirm('撤销 '+cell+' 最后一次记录？'))return;
+ const next=structuredClone(runs);const removed=next[index].data[cell].pop(); (next[index].corrections??=[]).push({cell,removed,at:new Date().toISOString()});if(await persist(next))draw('已撤销')
+};
+el('save').onclick=()=>{
+ if(JSON.stringify(runs)!==(localStorage.getItem(key)||'[]')){el('notice').textContent='请先刷新，再导出最新数据。';return}
+ const a=document.createElement('a');a.download='ministow-rf-'+Date.now()+'.json';
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(runs,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+};
+draw()
+</script></html>
+
+
